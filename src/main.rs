@@ -2109,12 +2109,10 @@ fn run_daemon() {
     rune::prewarm_gpu();
     let config = config::load().0;
     let mut app = App::new(spec()).accessory().keep_running()
-        .configured_options(WindowOptions::launcher_panel().macos(|native| native.corner_radius(12.0)))
-        // The panel preset's portable half, at tomboy's fixed size (its AppKit half stays).
-        .window_options(WindowOptions {
-            visible: false, borderless: true, transparent: true, resizable: false,
-            min_size: Some((WIDTH, HEIGHT)), max_size: Some((WIDTH, HEIGHT)), ..Default::default()
-        })
+        // The launcher-panel preset (hidden, borderless, transparent, fixed), at tomboy's size.
+        .window_options(WindowOptions::launcher_panel()
+            .min_size((WIDTH, HEIGHT)).max_size((WIDTH, HEIGHT))
+            .macos(|native| native.corner_radius(12.0)))
         .on_focus(on_focus)
         .on_frame_encoded(first_frame::on_frame)
         .on_ready(|_| trace::mark("on_ready (first frame on the GPU)"));
