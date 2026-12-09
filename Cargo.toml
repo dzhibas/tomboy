@@ -7,9 +7,9 @@ description = "A personal Raycast-style launcher built with Rune"
 [dependencies]
 jiff = "1.0.0"
 # Rune is pre-release: pin a rev of `dev` (never rewritten).
-rune = { git = "https://github.com/anomalyco/rune", rev = "27497964979dfe6575adfd60a5cb8f3b85240b6f" }
-rune-luau = { git = "https://github.com/anomalyco/rune", rev = "27497964979dfe6575adfd60a5cb8f3b85240b6f", features = ["serde"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "27497964979dfe6575adfd60a5cb8f3b85240b6f", version = "0.0.1", features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+rune-luau = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a", features = ["serde"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a", version = "0.0.1", features = [
   "markdown",
 ] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -40,3 +40,15 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Rune's vendored crates.io patches; apps that build Rune must apply them too. Keep rev in sync.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "6d505a129b04ad34dec653dd24f906e82f42532a" }
