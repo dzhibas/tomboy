@@ -242,10 +242,11 @@ pub fn install_into(data: &Path, fetch: Fetch, base: &str, entry: &Entry) -> Res
 fn check_entry(entry: &Entry) -> Result<(), String> {
     let m = &entry.manifest;
     m.validate()?;
-    for required in [super::manifest::MANIFEST, super::manifest::ENTRY] {
-        if !entry.files.contains_key(required) {
-            return Err(format!("{}: {required} is missing", m.id));
-        }
+    if !entry.files.contains_key(super::manifest::MANIFEST) {
+        return Err(format!("{}: {} is missing", m.id, super::manifest::MANIFEST));
+    }
+    if !super::manifest::ENTRIES.iter().any(|e| entry.files.contains_key(*e)) {
+        return Err(format!("{}: {} is missing", m.id, super::manifest::ENTRIES.join(" or ")));
     }
     entry.files.keys().try_for_each(|p| index::check_path(p)).map_err(|e| format!("{}: {e}", m.id))
 }
@@ -428,7 +429,7 @@ mod tests {
         let data = temp("data-ok");
         let base = reg.to_str().unwrap();
         install_into(&data, &fetch, base, index.get("demo").unwrap()).unwrap();
-        assert!(data.join("demo/init.luau").is_file());
+        assert!(data.join("demo/init.js").is_file());
         let installed = Installed::load_from(&data);
         let rec = &installed.0["demo"];
         assert_eq!((rec.version.as_str(), rec.source, rec.enabled), ("1.0.0", Source::Registry, true));
@@ -459,10 +460,10 @@ mod tests {
     #[test]
     fn hash_mismatch_leaves_nothing() {
         let (reg, index) = registry("reg-bad", "1.0.0");
-        std::fs::write(reg.join("extensions/demo/init.luau"), "return { evil = true }").unwrap();
+        std::fs::write(reg.join("extensions/demo/init.js"), "module.exports = { evil: true };").unwrap();
         let data = temp("data-bad");
         let err = install_into(&data, &fetch, reg.to_str().unwrap(), index.get("demo").unwrap()).unwrap_err();
-        assert!(err.contains("init.luau") && err.contains(MISMATCH), "{err}");
+        assert!(err.contains("init.js") && err.contains(MISMATCH), "{err}");
         assert!(!data.join("demo").exists());
         assert!(leftovers(&data).is_empty());
         assert!(Installed::load_from(&data).0.is_empty());
@@ -476,14 +477,14 @@ mod tests {
         let data = temp("data-path");
         let fetched = Cell::new(0);
         let counting = |url: &str| { fetched.set(fetched.get() + 1); fetch(url) };
-        for bad in ["../evil.luau", "/abs.luau", "lib/../../x.luau", "run.sh"] {
+        for bad in ["../evil.js", "/abs.js", "lib/../../x.js", "run.sh"] {
             let mut entry = index.get("demo").unwrap().clone();
             entry.files.insert(bad.into(), "00".into());
             assert!(install_into(&data, &counting, reg.to_str().unwrap(), &entry).is_err(), "{bad}");
         }
         assert_eq!(fetched.get(), 0, "refused before downloading");
         assert!(!data.join("demo").exists());
-        assert!(!data.parent().unwrap().join("evil.luau").exists());
+        assert!(!data.parent().unwrap().join("evil.js").exists());
         std::fs::remove_dir_all(reg).unwrap();
         std::fs::remove_dir_all(data).unwrap();
     }

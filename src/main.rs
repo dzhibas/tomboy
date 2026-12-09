@@ -1616,7 +1616,7 @@ fn clip_row(clip: &Clip, i: usize, on: bool, t: &tok::Theme, accent: Color) -> E
             .child(text(g).font(type_::LABEL.lh(16.0).family(NERD_FONT)).color(Color::WHITE)))
         .child(text(clip.title()).font(ty::body()).color(fg).truncate().grow(1.0).min_w(0.0))
         .on_hover(move |s: &mut Tomboy| { s.picked = i; sync_clip_image(s); })
-        .on_press_tx(move |s: &mut Tomboy, tx: &mut Tx| {
+        .on_press(move |s: &mut Tomboy, tx: &mut Tx| {
             s.picked = i;
             let item = results(s).get(i).cloned();
             if let Some(item) = item { run_item(s, &item, tx); }
@@ -1670,7 +1670,7 @@ fn emoji_body(s: &Tomboy, t: &tok::Theme, accent: Color) -> (El, String, (&'stat
                                 .fill(if on { sel } else { Color::TRANSPARENT })
                                 .child(text(emoji::all()[g].ch).font(ty::emoji()))
                                 .on_hover(move |s: &mut Tomboy| if let Some(v) = &mut s.emoji { v.pos = Some((r, c)) })
-                                .on_press_tx(move |s: &mut Tomboy, tx: &mut Tx| {
+                                .on_press(move |s: &mut Tomboy, tx: &mut Tx| {
                                     if let Some(v) = &mut s.emoji { v.pos = Some((r, c)) }
                                     copy_emoji(s, tx);
                                 }));
@@ -1805,7 +1805,7 @@ fn past_row(saved: &agent_history::Saved, i: usize, on: bool, now: i64, t: &tok:
             .child(text(saved.title()).font(ty::body()).color(fg).truncate())
             .child(text(sub).font(ty::label()).color(fg2).truncate()))
         .on_hover(move |s: &mut Tomboy| s.picked = i)
-        .on_press_tx(move |s: &mut Tomboy, tx: &mut Tx| {
+        .on_press(move |s: &mut Tomboy, tx: &mut Tx| {
             s.picked = i;
             let item = results(s).get(i).cloned();
             if let Some(item) = item { run_item(s, &item, tx); }
@@ -1924,7 +1924,7 @@ fn item_row(s: &Tomboy, item: &Item, i: usize, on: bool, t: &tok::Theme, accent:
     let item = item.clone();
     r.child(text(kind).font(ty::label()).color(fg2))
         .on_hover(move |s: &mut Tomboy| s.picked = i)
-        .on_press_tx(move |s: &mut Tomboy, tx: &mut Tx| { s.picked = i; run_item(s, &item, tx); })
+        .on_press(move |s: &mut Tomboy, tx: &mut Tx| { s.picked = i; run_item(s, &item, tx); })
 }
 
 /// Icon (Nerd Font), icon colour and right-hand label for an answer row.
@@ -2068,7 +2068,7 @@ fn main() {
     fonts::spec();
     trace::mark("gpu warm-up started; building app");
     App::new(spec())
-        .window_options(WindowOptions { borderless: true, resizable: false, max_size: Some((WIDTH, HEIGHT)), ..Default::default() })
+        .window_options(WindowOptions::default().borderless(true).resizable(false).max_size((WIDTH, HEIGHT)))
         .float_on_open()
         .on_focus(on_focus)
         // The compositor closing the window (Hyprland's Super+W) stops a running agent too.

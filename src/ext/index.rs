@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::manifest::{
-    ALLOWED_EXTENSIONS, API_VERSION, ENTRY, MANIFEST, MAX_ICON_BYTES, MAX_TOTAL_BYTES, Manifest,
+    ALLOWED_EXTENSIONS, API_VERSION, ENTRIES, MANIFEST, MAX_ICON_BYTES, MAX_TOTAL_BYTES, Manifest,
 };
 
 /// The README shown in the store's detail pane.
@@ -75,15 +75,17 @@ pub fn parse(raw: &str) -> Result<Index, String> {
 }
 
 /// Every file of one extension folder → its SHA-256, after checking the folder holds only
-/// allowed file types (no symlinks), fits the size limits and has `tomboy.toml` and `init.luau`.
+/// allowed file types (no symlinks), fits the size limits and has `tomboy.toml` and an entry
+/// module (`init.js` or `init.ts`).
 pub fn check_files(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
     let mut total = 0;
     walk(dir, "", &mut files, &mut total)?;
-    for required in [MANIFEST, ENTRY] {
-        if !files.contains_key(required) {
-            return Err(format!("{required} is missing"));
-        }
+    if !files.contains_key(MANIFEST) {
+        return Err(format!("{MANIFEST} is missing"));
+    }
+    if !ENTRIES.iter().any(|e| files.contains_key(*e)) {
+        return Err(format!("{} is missing", ENTRIES.join(" or ")));
     }
     Ok(files)
 }
@@ -145,13 +147,14 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ext::manifest::ENTRY;
     use std::path::PathBuf;
 
     pub const TOML: &str = r#"
 id = "demo"
 name = "Demo"
 version = "1.0.0"
-api = 1
+api = 2
 description = "A demo"
 author = "someone"
 license = "MIT"
@@ -175,13 +178,13 @@ net = ["example.com"]
         dir
     }
 
-    /// `dir/<id>/` with a manifest (from `TOML`), `init.luau` and a README.
+    /// `dir/<id>/` with a manifest (from `TOML`), `init.js` and a README.
     pub fn write_ext(dir: &Path, id: &str, version: &str) -> PathBuf {
         let ext = dir.join(id);
         std::fs::create_dir_all(&ext).unwrap();
         let toml = TOML.replace("id = \"demo\"", &format!("id = \"{id}\"")).replace("1.0.0", version);
         std::fs::write(ext.join(MANIFEST), toml).unwrap();
-        std::fs::write(ext.join(ENTRY), "return { show = function(ctx) return nil end }\n").unwrap();
+        std::fs::write(ext.join(ENTRY), "module.exports = { show(ctx) {} };\n").unwrap();
         std::fs::write(ext.join(README), "# Demo\n").unwrap();
         ext
     }
@@ -192,7 +195,7 @@ net = ["example.com"]
         write_ext(&dir, "zeta", "1.0.0");
         write_ext(&dir, "alpha", "2.0.0");
         std::fs::create_dir_all(dir.join("alpha/lib")).unwrap();
-        std::fs::write(dir.join("alpha/lib/util.luau"), "return {}\n").unwrap();
+        std::fs::write(dir.join("alpha/lib/util.js"), "module.exports = {};\n").unwrap();
         std::fs::write(dir.join("README.md"), "registry readme").unwrap();
         std::fs::write(dir.join("index.json"), "{}").unwrap();
         let index = build(&dir).unwrap();
@@ -200,8 +203,8 @@ net = ["example.com"]
         assert_eq!(ids, ["alpha", "zeta"]);
         let alpha = index.get("alpha").unwrap();
         assert_eq!(alpha.readme, "# Demo\n");
-        assert!(alpha.files.contains_key("lib/util.luau"));
-        assert_eq!(alpha.files["lib/util.luau"], sha256_hex(b"return {}\n"));
+        assert!(alpha.files.contains_key("lib/util.js"));
+        assert_eq!(alpha.files["lib/util.js"], sha256_hex(b"module.exports = {};\n"));
         let raw = render(&index);
         assert!(raw.ends_with("}\n"));
         assert_eq!(parse(&raw).unwrap(), index);
@@ -233,15 +236,16 @@ net = ["example.com"]
         assert!(check_files(&ext).unwrap_err().contains("together"));
         std::fs::remove_file(ext.join("big.json")).unwrap();
         std::fs::remove_file(ext.join(ENTRY)).unwrap();
-        assert!(check_files(&ext).unwrap_err().contains("init.luau"));
+        assert!(check_files(&ext).unwrap_err().contains("init.js or init.ts"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn paths() {
-        assert!(check_path("init.luau").is_ok());
-        assert!(check_path("lib/a.luau").is_ok());
-        for bad in ["../x.luau", "/etc/x.toml", "a//b.luau", "./a.luau", "a\\b.luau", "C:x.luau", "x.sh", "noext"] {
+        assert!(check_path("init.js").is_ok());
+        assert!(check_path("init.ts").is_ok());
+        assert!(check_path("lib/a.js").is_ok());
+        for bad in ["../x.js", "/etc/x.toml", "a//b.js", "./a.js", "a\\b.js", "C:x.js", "x.sh", "x.luau", "noext"] {
             assert!(check_path(bad).is_err(), "{bad}");
         }
     }

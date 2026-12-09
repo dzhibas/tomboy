@@ -243,37 +243,35 @@ net = []
 }
 
 fn entry_template(id: &str) -> String {
-    format!(r#"local ui = require("@tomboy/ui")
+    format!(r#"const ui = require("@tomboy/ui");
 
--- One function per command id in tomboy.toml; each returns what tomboy shows.
-return {{
-    ["{id}"] = function(ctx)
+// One function per command id in tomboy.toml; each returns (or resolves to) what tomboy shows.
+// Commands may be `async` and `await api.http.get(...)` (require("@tomboy/api")).
+module.exports = {{
+    "{id}"(ctx) {{
         return ui.list({{
-            items = {{
+            items: [
                 {{
-                    id = "tomboy",
-                    title = "tomboy on GitHub",
-                    subtitle = "The launcher this extension runs in",
-                    accessories = {{ "github.com" }},
-                    actions = {{
+                    id: "tomboy",
+                    title: "tomboy on GitHub",
+                    subtitle: "The launcher this extension runs in",
+                    accessories: ["github.com"],
+                    actions: [
                         ui.open("https://github.com/dzhibas/tomboy", "Open"),
                         ui.copy("https://github.com/dzhibas/tomboy", "Copy URL"),
-                    }},
+                    ],
                 }},
                 {{
-                    id = "hello",
-                    title = "Hello from {id}",
-                    subtitle = "Edit init.luau to change this list",
-                    accessories = {{ "Luau" }},
-                    actions = {{
-                        ui.copy("Hello from {id}", "Copy"),
-                        ui.open("https://luau.org", "Open luau.org"),
-                    }},
+                    id: "hello",
+                    title: "Hello from {id}",
+                    subtitle: "Edit init.js to change this list",
+                    accessories: ["JS"],
+                    actions: [ui.copy("Hello from {id}", "Copy")],
                 }},
-            }},
-        }})
-    end,
-}}
+            ],
+        }});
+    }},
+}};
 "#)
 }
 
@@ -302,7 +300,9 @@ mod tests {
         let m = Manifest::load(&dir).unwrap();
         assert_eq!((m.id.as_str(), m.name.as_str(), m.commands[0].id.as_str()), ("my-ext", "My Ext", "my-ext"));
         assert!(index::check_files(&dir).is_ok());
-        assert!(std::fs::read_to_string(dir.join(ENTRY)).unwrap().contains("[\"my-ext\"] = function(ctx)"));
+        assert!(std::fs::read_to_string(dir.join(ENTRY)).unwrap().contains("\"my-ext\"(ctx)"));
+        let notes = crate::ext::runtime::check(&dir).unwrap();
+        assert!(notes.iter().any(|n| n == "command my-ext ok"), "{notes:?}");
         assert!(new("my-ext", &parent).unwrap_err().contains("exists"));
         assert!(new("My Ext", &parent).is_err());
 

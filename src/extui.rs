@@ -600,7 +600,7 @@ fn panel_view(p: &Panel, t: &tok::Theme, accent: Color) -> El {
             .child(text(a.title()).font(ty::body()).color(if on { Color::WHITE } else { t.text }).truncate().grow(1.0).min_w(0.0))
             .child(text(if i == 0 { "↵" } else { "" }).font(ty::label()).color(if on { Color::WHITE } else { t.text_secondary }))
             .on_hover(move |s: &mut Tomboy| if let Some(p) = &mut s.panel { p.picked = i })
-            .on_press_tx(move |s: &mut Tomboy, tx: &mut Tx| { if let Some(p) = &mut s.panel { p.picked = i } run_panel(s, tx) }));
+            .on_press(move |s: &mut Tomboy, tx: &mut Tx| { if let Some(p) = &mut s.panel { p.picked = i } run_panel(s, tx) }));
     }
     list.pin(None, None, Some(12.0), Some(12.0))
 }
@@ -651,7 +651,7 @@ fn list_row(i: usize, on: bool, icon: El, title: String, sub: Option<String>, ac
         r = r.child(text(a).font(ty::label()).color(fg2));
     }
     r.on_hover(move |s: &mut Tomboy| s.picked = i)
-        .on_press_tx(move |s: &mut Tomboy, tx: &mut Tx| { s.picked = i; on_press(s, tx) })
+        .on_press(move |s: &mut Tomboy, tx: &mut Tx| { s.picked = i; on_press(s, tx) })
 }
 
 fn empty_note(msg: &str, t: &tok::Theme) -> El {
@@ -830,7 +830,7 @@ fn consent_body(s: &Tomboy, id: &str, t: &tok::Theme, accent: Color) -> (El, Str
             .on_press(|s: &mut Tomboy| if let Some(st) = &mut s.store { st.consent = None }))
         .child(row().key("consent-install").h(ty::px(30.0)).px(14.0).gap(8.0).radius(7.0).center().fill(accent)
             .child(text(if updating { "Update" } else { "Install" }).font(ty::body()).color(Color::WHITE))
-            .on_press_tx(|s: &mut Tomboy, tx: &mut Tx| accept(s, tx))));
+            .on_press(|s: &mut Tomboy, tx: &mut Tx| accept(s, tx))));
     let body = col().w_full().grow(1.0).center().child(card);
     let left = s.status.clone().unwrap_or_else(|| "Extensions · esc to cancel".into());
     (body, left, (if updating { "Update" } else { "Install" }, "↵"))

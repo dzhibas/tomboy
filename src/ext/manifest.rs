@@ -9,16 +9,22 @@ use serde::{Deserialize, Serialize};
 
 /// The extension API version this build of tomboy runs. An extension whose `api` is higher
 /// needs a newer tomboy.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
+
+/// The oldest API version this build runs. Version 1 was the Luau runtime; 2 is PsychoScript (JS/TS).
+pub const MIN_API_VERSION: u32 = 2;
 
 /// The file every extension folder has.
 pub const MANIFEST: &str = "tomboy.toml";
 
-/// The Luau module whose table holds one function per command id.
-pub const ENTRY: &str = "init.luau";
+/// The module whose exports hold one function per command id; what `tomboy ext new` writes.
+pub const ENTRY: &str = "init.js";
+
+/// The entry modules an extension may have (PsychoScript runs `init.js` first, then `init.ts`).
+pub const ENTRIES: &[&str] = &["init.js", "init.ts"];
 
 /// File types an extension may contain; anything else is refused by `check` and the installer.
-pub const ALLOWED_EXTENSIONS: &[&str] = &["toml", "luau", "md", "png", "json"];
+pub const ALLOWED_EXTENSIONS: &[&str] = &["toml", "js", "ts", "md", "png", "json"];
 
 /// Most bytes one extension's files may take together.
 pub const MAX_TOTAL_BYTES: u64 = 1024 * 1024;
@@ -55,7 +61,7 @@ pub struct Manifest {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
-    /// The name of the function in `init.luau`'s returned table.
+    /// The name of the function in the entry module's exports.
     pub id: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,6 +228,9 @@ impl Manifest {
         if self.api > API_VERSION {
             return Err("Needs a newer tomboy".into());
         }
+        if self.api < MIN_API_VERSION {
+            return Err("Written for tomboy's old Luau runtime; needs an update".into());
+        }
         if !self.platforms.is_empty() && !self.platforms.iter().any(|p| p == current_platform()) {
             return Err(format!("Not available on {}", current_platform()));
         }
@@ -282,7 +291,7 @@ mod tests {
 id = "hackernews"
 name = "Hacker News"
 version = "1.0.0"
-api = 1
+api = 2
 description = "Stories"
 author = "dzhibas"
 license = "MIT"
@@ -325,7 +334,7 @@ options = ["front_page", "show_hn"]
 
     #[test]
     fn newer_api_parses_but_is_unsupported() {
-        let m = Manifest::parse(&HN.replace("api = 1", "api = 99")).unwrap();
+        let m = Manifest::parse(&HN.replace("api = 2", "api = 99")).unwrap();
         assert_eq!(m.supported().unwrap_err(), "Needs a newer tomboy");
     }
 

@@ -1,8 +1,8 @@
 //! What an extension shows: a list or a Markdown detail, as plain data decoded from what
-//! `tomboy.luau` serialized. tomboy draws it with its own rows, so every extension looks and
+//! `tomboy.js` serialized. tomboy draws it with its own rows, so every extension looks and
 //! behaves like the rest of the launcher.
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -15,7 +15,7 @@ pub enum View {
 #[serde(rename_all = "camelCase")]
 pub struct List {
     pub title: Option<String>,
-    #[serde(default, deserialize_with = "seq")]
+    #[serde(default)]
     pub items: Vec<ListItem>,
     #[serde(default)]
     pub loading: bool,
@@ -34,13 +34,13 @@ pub struct ListItem {
     pub title: String,
     pub subtitle: Option<String>,
     pub icon: Option<String>,
-    #[serde(default, deserialize_with = "seq")]
+    #[serde(default)]
     pub accessories: Vec<String>,
-    #[serde(default, deserialize_with = "seq")]
+    #[serde(default)]
     pub keywords: Vec<String>,
     /// Markdown for the detail pane beside the list.
     pub detail: Option<String>,
-    #[serde(default, deserialize_with = "seq")]
+    #[serde(default)]
     pub actions: Vec<Action>,
 }
 
@@ -49,7 +49,7 @@ pub struct Detail {
     pub title: Option<String>,
     #[serde(default)]
     pub markdown: String,
-    #[serde(default, deserialize_with = "seq")]
+    #[serde(default)]
     pub actions: Vec<Action>,
 }
 
@@ -96,29 +96,15 @@ impl List {
     }
 }
 
-/// A Luau array, or an empty table (which crosses as an empty map, not a list).
-fn seq<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Seq<T> {
-        List(Vec<T>),
-        Empty(#[allow(dead_code)] std::collections::BTreeMap<String, serde::de::IgnoredAny>),
-    }
-    Ok(match Seq::deserialize(d)? {
-        Seq::List(v) => v,
-        Seq::Empty(_) => Vec::new(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn decodes_lists_and_empty_tables() {
+    fn decodes_lists() {
         let v: View = serde_json::from_value(serde_json::json!({
             "type": "list", "items": [
-                { "id": "1", "title": "Rust 2026", "subtitle": "blog.rust-lang.org", "accessories": {},
+                { "id": "1", "title": "Rust 2026", "subtitle": "blog.rust-lang.org", "accessories": [],
                   "keywords": [], "actions": [{ "kind": "open", "title": "Open", "url": "https://x" },
                                               { "kind": "callback", "title": "Refresh", "id": 3 }] }
             ], "loading": false, "filtering": true
@@ -132,7 +118,7 @@ mod tests {
 
     #[test]
     fn decodes_detail() {
-        let v: View = serde_json::from_value(serde_json::json!({ "type": "detail", "markdown": "# Hi", "actions": {} })).unwrap();
+        let v: View = serde_json::from_value(serde_json::json!({ "type": "detail", "markdown": "# Hi", "actions": [] })).unwrap();
         assert_eq!(v, View::Detail(Detail { title: None, markdown: "# Hi".into(), actions: vec![] }));
     }
 }

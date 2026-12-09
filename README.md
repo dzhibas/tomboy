@@ -113,7 +113,7 @@ All OS commands live in `src/sys.rs`, `src/apps/{linux,macos}.rs` and `src/mac/`
 - **Quicklinks & aliases**: `jira ABC-1` opens your Jira ticket, `gh tomboy` a GitHub search;
   `bubu` opens Chromium. Set up in the config — see [Quicklinks & aliases](#quicklinks--aliases).
 - **Extensions**: more commands, installed from inside tomboy (type `extensions`), such as
-  Hacker News (`hn`). Sandboxed Luau scripts, each reviewed in a pull request to this repo —
+  Hacker News (`hn`). Sandboxed JavaScript/TypeScript scripts, each reviewed in a pull request to this repo —
   see [Extensions](#extensions).
 - **Omarchy**: on Omarchy (detected via `$OMARCHY_PATH` or `/usr/share/omarchy`), every entry of the
   Omarchy menu is searchable — `lock`, `theme`, `hide bar`, `install docker`. Omarchy's defaults
@@ -458,7 +458,7 @@ feed = "show_hn"   # front_page (default), newest, show_hn, ask_hn
 | `~/.cache/tomboy/ext/<id>/` | An extension's cache (`api.cache`); safe to delete |
 | `~/.cache/tomboy/extensions-index.json` | The registry index, cached for an hour |
 
-**Security.** Extensions are Luau scripts in a sandbox: no file or process access, and the
+**Security.** Extensions are JavaScript/TypeScript scripts in a sandbox (PsychoScript): no file or process access, and the
 network only reaches the https hosts the extension declares, which you accept before
 installing. Every extension, and every change to one, is reviewed in a pull request here
 before the store offers it, and installs are checked against the SHA-256 of each file.
@@ -513,7 +513,7 @@ On Omarchy, see [Install on Omarchy](#install-on-omarchy).
 | `src/platform.rs` | Platform detection (Omarchy / generic Linux / macOS) |
 | `src/mac/` | macOS: native pasteboard, paste into the front app, LaunchAgent, system commands |
 | `src/omarchy.rs` | Omarchy menu loading (JSONC), conditions, search, running |
-| `src/ext/` | Extensions: manifest, registry index, install, the Luau runtime and `@tomboy/*` API (`tomboy.luau`), `tomboy ext` CLI |
+| `src/ext/` | Extensions: manifest, registry index, install, the PsychoScript (JS/TS) runtime and `@tomboy/*` API (`tomboy.js`), `tomboy ext` CLI |
 | `src/extui.rs` | Extension views, the store, the consent screen and the action panel (Ctrl/⌘+K) |
 | `extensions/` | The extension registry: one folder per extension, and the generated `index.json` |
 

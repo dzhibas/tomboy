@@ -1,29 +1,28 @@
-//! One running extension: a sandboxed Luau VM (`rune_luau::Script`) with `@tomboy/ui` and
-//! `@tomboy/api` bound in. Commands and actions run as tasks, so they may wait on the
-//! network; what they show comes back as [`Event`]s from [`Runtime::run`], [`Runtime::action`]
-//! and [`Runtime::poll`].
+//! One running extension: a sandboxed PsychoScript (JS/TS) VM (`rune_psychoscript::Script`)
+//! with `@tomboy/ui` and `@tomboy/api` bound in. Commands and actions may be `async` and wait
+//! on the network; what they show comes back as [`Event`]s from [`Runtime::run`],
+//! [`Runtime::action`] and [`Runtime::poll`].
 //!
-//! The sandbox: Luau has no file, process or network access of its own. Everything an
-//! extension does outside its VM goes through the host functions below, and each checks the
-//! manifest's permissions. `rune-luau` stops any entry that runs past 250 ms and caps the heap.
+//! The sandbox: PsychoScript has no file, process or network access of its own, and `require`
+//! stays inside the extension's folder. Everything an extension does outside its VM goes
+//! through the host functions below, and each checks the manifest's permissions.
+//! `rune-psychoscript` stops any entry that runs past 250 ms and caps the heap.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{Tx, Waker};
-use rune_luau::mlua::{self, LuaSerdeExt, MultiValue, Table, Value};
-use rune_luau::{Data, Script, ScriptOptions, Sources};
+use rune_psychoscript::{Data, Host, HostCtx, JsError, JsResult, Script, ScriptOptions, Sources, Val, ValHandle};
 use sha2::{Digest, Sha256};
 
 use super::manifest::{Manifest, Mode};
 use super::view::View;
 
-const LIB: &str = include_str!("tomboy.luau");
-/// Where `tomboy.luau`'s table waits for the extension's module.
-const LIB_KEY: &str = "tomboy.lib";
+/// tomboy's side of every VM: a function `(host, preferences, run, action) => { ui, api, attach }`.
+const LIB: &str = include_str!("tomboy.js");
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// Most bytes `api.storage` keeps per extension.
@@ -54,10 +53,14 @@ pub struct Options {
     pub cache_dir: Option<PathBuf>,
 }
 
+type Outbox = Rc<RefCell<Vec<(String, Data)>>>;
+/// Each VM's `tomboy.js` object, by VM id (setup builds it, the start hook attaches the module).
+type Libs = Rc<RefCell<HashMap<u64, ValHandle>>>;
+
 pub struct Runtime {
     pub manifest: Manifest,
     script: Script,
-    outbox: Rc<RefCell<Vec<(String, Data)>>>,
+    outbox: Outbox,
 }
 
 impl Runtime {
@@ -68,15 +71,21 @@ impl Runtime {
     }
 
     pub fn start_with(manifest: Manifest, dir: &Path, prefs: BTreeMap<String, toml::Value>, opts: Options) -> Result<Runtime, String> {
-        let outbox: Rc<RefCell<Vec<(String, Data)>>> = Rc::default();
+        let outbox: Outbox = Rc::default();
+        let libs: Libs = Rc::default();
         let sources = Sources::from_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let ctx = Ctx { manifest: manifest.clone(), outbox: outbox.clone(), prefs, opts };
+        let setup_libs = libs.clone();
         let options = ScriptOptions::new()
+            .with_ui(false)
             .memory_limit(MEMORY_LIMIT)
-            .setup(move |host| bind(host, &ctx))
-            .start(|lua, module, _| {
-                let lib: Table = lua.named_registry_value(LIB_KEY)?;
-                lib.get::<mlua::Function>("attach")?.call::<()>(module.clone())
+            .setup(move |host| bind(host, &ctx, &setup_libs))
+            .start(move |ctx, module, vm_id| {
+                let lib = libs.borrow().get(&vm_id).copied().ok_or_else(|| JsError::runtime("tomboy.js is not bound"))?;
+                let lib = ctx.get_val(lib);
+                let attach = ctx.obj_get_str(lib, "attach").ok_or_else(|| JsError::runtime("tomboy.js has no attach"))?;
+                ctx.call_fn_val(attach, lib, &[module]).map_err(|e| JsError::runtime(ctx.format_val(e)))?;
+                Ok(())
             });
         let script = Script::with_options(&manifest.id, sources, options);
         if let Some(err) = script.error() {
@@ -94,15 +103,13 @@ impl Runtime {
         let mut ctx = BTreeMap::new();
         ctx.insert("command".to_string(), Data::String(id.into()));
         ctx.insert("query".to_string(), Data::String(query.into()));
-        self.script.fire("run", [Data::String(id.into()), Data::Map(ctx)]);
-        self.drain()
+        self.fire("run", [Data::String(id.into()), Data::Map(ctx)])
     }
 
     /// Fires a view's callback (`ui.run`, `ui.push`, `onSearch` with the typed text).
     pub fn action(&self, id: i64, arg: Option<&str>) -> Vec<Event> {
         let arg = arg.map_or(Data::Nil, |a| Data::String(a.into()));
-        self.script.fire("action", [Data::Integer(id), arg]);
-        self.drain()
+        self.fire("action", [Data::Integer(id), arg])
     }
 
     /// Resumes tasks whose network calls finished, and returns what they asked for.
@@ -115,17 +122,15 @@ impl Runtime {
         self.manifest.commands.iter().find(|c| c.id == command).map(|c| c.mode).unwrap_or_default()
     }
 
-    /// Recent `print`/`warn`/error lines.
+    /// Recent `console` / error lines.
     pub fn log(&self) -> Vec<String> {
         self.script.log().into_iter().map(|l| format!("{:?}: {}", l.level, l.message)).collect()
     }
 
-    /// Whether `init.luau` has a function for `command`.
+    /// Whether the extension's module exports a function for `command`.
     pub fn has_command(&self, command: &str) -> bool {
-        self.script.with_lua(|lua| {
-            let lib: Table = lua.named_registry_value(LIB_KEY).ok()?;
-            lib.get::<mlua::Function>("has").ok()?.call::<bool>(command).ok()
-        }).flatten().unwrap_or(false)
+        let Some(module) = self.script.module() else { return false };
+        self.script.with_ctx(|ctx| module.get_fn(ctx, command).is_some()).unwrap_or(false)
     }
 
     /// `poll` without a window: runs due tasks with a throwaway transaction.
@@ -134,6 +139,25 @@ impl Runtime {
         let mut tx = Tx::default();
         self.script.poll(f64::MAX / 4.0, &mut tx);
         self.drain()
+    }
+
+    /// Fires a host signal. An entry the VM stopped (the time limit, the heap limit) never
+    /// reaches `tomboy.js`'s catch and leaves the VM unusable, so it's reported here from the
+    /// script's log and the extension restarts with a fresh VM.
+    fn fire(&self, signal: &str, args: impl IntoIterator<Item = Data>) -> Vec<Event> {
+        let logged = self.script.log().len();
+        self.script.fire(signal, args);
+        let mut events = self.drain();
+        if self.script.with_ctx(|ctx| ctx.is_fatal()).unwrap_or(true) {
+            let err = self.script.log().into_iter().skip(logged)
+                .filter(|l| matches!(l.level, rune_psychoscript::LogLevel::Error)).last()
+                .map_or_else(|| "the extension stopped".to_string(), |l| l.message);
+            let restarted = self.script.reload(self.script.sources()).is_ok();
+            events.retain(|e| !matches!(e, Event::Done));
+            events.push(Event::Error(if restarted { format!("{err} (the extension was restarted)") } else { err }));
+            events.push(Event::Done);
+        }
+        events
     }
 
     fn drain(&self) -> Vec<Event> {
@@ -158,34 +182,46 @@ fn event(kind: &str, data: Data) -> Event {
 /// What the host functions of one extension share.
 struct Ctx {
     manifest: Manifest,
-    outbox: Rc<RefCell<Vec<(String, Data)>>>,
+    outbox: Outbox,
     prefs: BTreeMap<String, toml::Value>,
     opts: Options,
 }
 
+/// A host function taking and returning plain values; an `Err` throws an `Error` in JS.
+fn host_fn(ctx: &mut HostCtx<'_>, name: &str, f: impl Fn(&mut HostCtx<'_>, Vec<Val>) -> Result<Data, String> + 'static) -> Val {
+    ctx.new_local_fn(name, move |ctx, args| {
+        let args: Vec<Val> = (0..args.len()).map(|i| args.get(i)).collect();
+        match f(ctx, args) {
+            Ok(data) => Ok(data.to_val(ctx)),
+            Err(msg) => Err(ctx.error(&msg)),
+        }
+    })
+}
+
+fn arg(args: &[Val], i: usize) -> Val {
+    args.get(i).copied().unwrap_or(Val::UNDEFINED)
+}
+
 /// Binds `@tomboy/ui` and `@tomboy/api` into a new VM.
-fn bind(host: &rune_luau::Host<'_>, ctx: &Ctx) -> mlua::Result<()> {
-    let lua = host.lua();
-    let fns = lua.create_table()?;
+fn bind(host: &mut Host<'_>, ctx: &Ctx, libs: &Libs) -> JsResult<()> {
     let id = ctx.manifest.id.clone();
+    let mut fns: Vec<(&str, Val)> = Vec::new();
 
     let outbox = ctx.outbox.clone();
-    fns.set("emit", lua.create_function(move |_, (kind, data): (String, Data)| {
-        outbox.borrow_mut().push((kind, data));
-        Ok(())
-    })?)?;
+    fns.push(("emit", host_fn(host.ctx(), "emit", move |ctx, args| {
+        let kind = ctx.as_str(arg(&args, 0)).unwrap_or_default();
+        outbox.borrow_mut().push((kind, Data::from_val(ctx, arg(&args, 1))));
+        Ok(Data::Nil)
+    })));
 
     let net = ctx.manifest.permissions.clone();
     let fixtures = ctx.opts.fixtures.clone();
-    let get = host.async_function("api.http.get", move |lua, args: MultiValue, done| {
-        let mut args = args.into_iter();
-        let url = match args.next() { Some(Value::String(s)) => s.to_str()?.to_string(), _ => {
-            return Err(mlua::Error::runtime("api.http.get needs a URL"));
-        }};
-        let headers = match args.next() { Some(v @ Value::Table(_)) => lua.unpack::<Data>(v)?, _ => Data::Nil };
-        let host_name = https_host(&url).map_err(mlua::Error::runtime)?;
+    let get = host.async_function("api.http.get", move |ctx, args, done| {
+        let url = args.first().and_then(|v| ctx.as_str(*v)).ok_or_else(|| JsError::runtime("api.http.get needs a URL"))?;
+        let headers = args.get(1).map_or(Data::Nil, |v| Data::from_val(ctx, *v));
+        let host_name = https_host(&url).map_err(JsError::runtime)?;
         if !net.allows_host(&host_name) {
-            return Err(mlua::Error::runtime(format!(
+            return Err(JsError::runtime(format!(
                 "api.http.get: {host_name} is not in this extension's permissions (add it to [permissions] net in tomboy.toml)")));
         }
         if let Some(body) = fixtures.get(&url) {
@@ -193,59 +229,72 @@ fn bind(host: &rune_luau::Host<'_>, ctx: &Ctx) -> mlua::Result<()> {
             done.complete(Data::Map(res.into_iter().collect()));
             return Ok(());
         }
-        rune_luau::spawn_blocking(move || done.complete(http_get(&url, &headers)));
+        rune_psychoscript::spawn_blocking(move || done.complete(http_get(&url, &headers)));
         Ok(())
     })?;
-    fns.set("httpGet", get)?;
-
-    fns.set("jsonDecode", lua.create_function(|lua, s: String| {
-        let v: serde_json::Value = serde_json::from_str(&s).map_err(|e| mlua::Error::runtime(format!("api.json.decode: {e}")))?;
-        lua.to_value_with(&v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))
-    })?)?;
-    fns.set("jsonEncode", lua.create_function(|_, v: Data| {
-        Ok(v.to_json().to_string())
-    })?)?;
+    fns.push(("httpGet", get));
 
     let storage = ctx.opts.state_dir.clone().or_else(|| super::state_dir(&id)).map(|d| d.join("storage.json"));
     let path = storage.clone();
-    fns.set("storageGet", lua.create_function(move |lua, key: String| {
-        let map = read_storage(path.as_deref());
-        match map.get(&key) { Some(v) => lua.to_value(v), None => Ok(Value::Nil) }
-    })?)?;
+    fns.push(("storageGet", host_fn(host.ctx(), "api.storage.get", move |ctx, args| {
+        let key = ctx.as_str(arg(&args, 0)).ok_or("api.storage.get needs a key")?;
+        Ok(read_storage(path.as_deref()).get(&key).map_or(Data::Nil, Data::from_json))
+    })));
     let path = storage.clone();
-    fns.set("storageSet", lua.create_function(move |_, (key, value): (String, Data)| {
+    fns.push(("storageSet", host_fn(host.ctx(), "api.storage.set", move |ctx, args| {
+        let key = ctx.as_str(arg(&args, 0)).ok_or("api.storage.set needs a key")?;
         let mut map = read_storage(path.as_deref());
-        map.insert(key, value.to_json());
-        write_storage(path.as_deref(), &map).map_err(mlua::Error::runtime)
-    })?)?;
+        map.insert(key, Data::from_val(ctx, arg(&args, 1)).to_json());
+        write_storage(path.as_deref(), &map).map(|_| Data::Nil)
+    })));
     let path = storage;
-    fns.set("storageRemove", lua.create_function(move |_, key: String| {
+    fns.push(("storageRemove", host_fn(host.ctx(), "api.storage.remove", move |ctx, args| {
+        let key = ctx.as_str(arg(&args, 0)).ok_or("api.storage.remove needs a key")?;
         let mut map = read_storage(path.as_deref());
         map.remove(&key);
-        write_storage(path.as_deref(), &map).map_err(mlua::Error::runtime)
-    })?)?;
+        write_storage(path.as_deref(), &map).map(|_| Data::Nil)
+    })));
 
     let cache = ctx.opts.cache_dir.clone().or_else(|| super::cache_dir(&id));
     let dir = cache.clone();
-    fns.set("cacheGet", lua.create_function(move |_, (key, max_age): (String, Option<f64>)| {
-        Ok(dir.as_deref().and_then(|d| cache_get(d, &key, max_age.map(|a| a.max(0.0) as u64))))
-    })?)?;
+    fns.push(("cacheGet", host_fn(host.ctx(), "api.cache.get", move |ctx, args| {
+        let key = ctx.as_str(arg(&args, 0)).ok_or("api.cache.get needs a key")?;
+        let max_age = Data::from_val(ctx, arg(&args, 1)).as_f64().map(|a| a.max(0.0) as u64);
+        Ok(dir.as_deref().and_then(|d| cache_get(d, &key, max_age)).map_or(Data::Nil, Data::String))
+    })));
     let dir = cache;
-    fns.set("cacheSet", lua.create_function(move |_, (key, value): (String, String)| {
+    fns.push(("cacheSet", host_fn(host.ctx(), "api.cache.set", move |ctx, args| {
+        let key = ctx.as_str(arg(&args, 0)).ok_or("api.cache.set needs a key")?;
+        let v = arg(&args, 1);
+        let value = ctx.as_str(v).unwrap_or_else(|| Data::from_val(ctx, v).to_json().to_string());
         if let Some(d) = dir.as_deref() { cache_set(d, &key, &value); }
-        Ok(())
-    })?)?;
+        Ok(Data::Nil)
+    })));
 
-    fns.set("timeNow", lua.create_function(|_, ()| Ok(crate::frecency::now() as f64))?)?;
-    fns.set("timeAgo", lua.create_function(|_, t: f64| Ok(ago(crate::frecency::now() as i64 - t as i64)))?)?;
+    fns.push(("timeNow", host_fn(host.ctx(), "api.time.now", |_, _| Ok(Data::Number(crate::frecency::now() as f64)))));
+    fns.push(("timeAgo", host_fn(host.ctx(), "api.time.ago", |ctx, args| {
+        let t = Data::from_val(ctx, arg(&args, 0)).as_f64().ok_or("api.time.ago needs a unix time")?;
+        Ok(Data::String(ago(crate::frecency::now() as i64 - t as i64)))
+    })));
 
-    let prefs = lua.to_value(&ctx.prefs.iter().map(|(k, v)| (k.clone(), toml_to_json(v))).collect::<serde_json::Map<_, _>>())?;
+    let prefs = Data::from_json(&serde_json::Value::Object(
+        ctx.prefs.iter().map(|(k, v)| (k.clone(), toml_to_json(v))).collect()));
     let run = host.signal("run")?;
     let action = host.signal("action")?;
-    let lib: Table = lua.load(LIB).set_name("=tomboy").call((fns, prefs, run, action))?;
-    host.register_module("@tomboy/ui", lib.get::<Table>("ui")?)?;
-    host.register_module("@tomboy/api", lib.get::<Table>("api")?)?;
-    lua.set_named_registry_value(LIB_KEY, lib)?;
+    let c = host.ctx();
+    let host_obj = c.new_object(fns.len());
+    for (name, f) in fns { c.obj_set_str(host_obj, name, f); }
+    let prefs = prefs.to_val(c);
+    let make = c.eval_module(LIB, "tomboy.js").map_err(|e| JsError::runtime(format!("tomboy.js: {}", c.format_val(e))))?;
+    let lib = c.call_fn_val(make, Val::UNDEFINED, &[host_obj, prefs, run, action])
+        .map_err(|e| JsError::runtime(format!("tomboy.js: {}", c.format_val(e))))?;
+    let ui = c.obj_get_str(lib, "ui").ok_or_else(|| JsError::runtime("tomboy.js: no ui"))?;
+    let api = c.obj_get_str(lib, "api").ok_or_else(|| JsError::runtime("tomboy.js: no api"))?;
+    let vm_id = c.vm_id();
+    let handle = c.pin_val(lib);
+    if let Some(old) = libs.borrow_mut().insert(vm_id, handle) { c.unpin_val(old); }
+    host.register_module("@tomboy/ui", ui);
+    host.register_module("@tomboy/api", api);
     Ok(())
 }
 
@@ -360,7 +409,7 @@ pub fn check(dir: &Path) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
     for c in &manifest.commands {
         if !rt.has_command(&c.id) {
-            return Err(format!("init.luau returns no function for command \"{}\"", c.id));
+            return Err(format!("the extension exports no function for command \"{}\"", c.id));
         }
         notes.push(format!("command {} ok", c.id));
     }
@@ -380,7 +429,7 @@ mod tests {
 id = "{name}"
 name = "Test"
 version = "1.0.0"
-api = 1
+api = 2
 description = "t"
 author = "me"
 license = "MIT"
@@ -389,7 +438,7 @@ license = "MIT"
 id = "main"
 title = "Main"
 "#)).unwrap();
-        std::fs::write(dir.join("init.luau"), init).unwrap();
+        std::fs::write(dir.join("init.js"), init).unwrap();
         dir
     }
 
@@ -402,15 +451,15 @@ title = "Main"
     #[test]
     fn runs_a_command_and_an_action() {
         let dir = temp_ext("list", "", r#"
-local ui = require("@tomboy/ui")
-return { main = function(ctx)
-    return ui.list({ items = {
-        { id = 1, title = "One " .. ctx.query, accessories = { 5 }, actions = {
+const ui = require("@tomboy/ui");
+module.exports = { main(ctx) {
+    return ui.list({ items: [
+        { id: 1, title: "One " + ctx.query, accessories: [5], actions: [
             ui.copy("x", "Copy"),
-            ui.run("Say", function() ui.toast("hi") end),
-        } },
-    } })
-end }
+            ui.run("Say", () => ui.toast("hi")),
+        ] },
+    ] });
+} };
 "#);
         let rt = start(&dir);
         assert!(rt.has_command("main"));
@@ -425,10 +474,10 @@ end }
     #[test]
     fn refuses_undeclared_hosts_and_plain_http() {
         let dir = temp_ext("net", "[permissions]\nnet = [\"example.com\"]\n", r#"
-local api = require("@tomboy/api")
-return { main = function(ctx)
-    api.http.get(ctx.query)
-end }
+const api = require("@tomboy/api");
+module.exports = { async main(ctx) {
+    await api.http.get(ctx.query);
+} };
 "#);
         let rt = start(&dir);
         let events = rt.run("main", "https://evil.com/x");
@@ -440,43 +489,74 @@ end }
     #[test]
     fn sandbox_has_no_io_and_stops_loops() {
         let dir = temp_ext("sandbox", "", r#"
-return {
-    main = function(ctx)
-        if ctx.query == "io" then return io.open("/etc/passwd") end
-        if ctx.query == "os" then return os.execute("true") end
-        if ctx.query == "loop" then while true do end end
-        if ctx.query == "require" then return require("../../etc") end
-    end,
-}
+module.exports = {
+    main(ctx) {
+        if (ctx.query === "fs") return require("fs").readFileSync("/etc/passwd");
+        if (ctx.query === "process") return process.exit(1);
+        if (ctx.query === "fetch") return fetch("https://example.com");
+        if (ctx.query === "eval") return eval("1 + 1");
+        if (ctx.query === "loop") { while (true) {} }
+        if (ctx.query === "require") return require("../../etc");
+    },
+};
 "#);
         let rt = start(&dir);
-        for q in ["io", "os", "loop", "require"] {
+        for q in ["fs", "process", "fetch", "eval", "loop", "require"] {
             let events = rt.run("main", q);
             assert!(matches!(&events[0], Event::Error(_)), "{q}: {events:?}");
         }
-        // Still alive after all of that.
+        // Still alive after all of that: a timed-out VM is replaced.
         assert!(rt.has_command("main"));
+        assert!(matches!(&rt.run("main", "fs")[0], Event::Error(e) if e.contains("fs")));
+    }
+
+    /// `init.ts` works too, with types, a local module and an `async` command that awaits.
+    #[test]
+    fn typescript_entry_and_async_command() {
+        let dir = temp_ext("ts", "", "");
+        std::fs::remove_file(dir.join("init.js")).unwrap();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("lib/greet.ts"), "export function greet(name: string): string { return `Hi ${name}`; }\n").unwrap();
+        std::fs::write(dir.join("init.ts"), r#"
+import { greet } from "./lib/greet";
+const ui = require("@tomboy/ui");
+const data: { mark: string } = require("./data.json");
+interface Ctx { query: string }
+export async function main(ctx: Ctx) {
+    const n: number = await task.wait(0);
+    const ok = typeof Date.now() === "number" && typeof AbortController === "function" && new Set([1]).has(1);
+    return ui.detail({ markdown: greet(ctx.query) + (n >= 0 && ok ? data.mark : "?") });
+}
+"#).unwrap();
+        std::fs::write(dir.join("data.json"), r#"{ "mark": "!" }"#).unwrap();
+        let rt = start(&dir);
+        assert!(rt.has_command("main"));
+        let mut events = rt.run("main", "ts");
+        for _ in 0..5 { events.extend(rt.script_poll()); }
+        let Some(Event::View(View::Detail(d))) = events.first() else { panic!("{events:?} {:?}", rt.log()) };
+        assert_eq!(d.markdown, "Hi ts!");
+        assert_eq!(events.last(), Some(&Event::Done));
     }
 
     #[test]
     fn missing_command_fails_check() {
-        let dir = temp_ext("missing", "", "return {}");
+        let dir = temp_ext("missing", "", "module.exports = {};");
         assert!(check(&dir).unwrap_err().contains("no function for command \"main\""));
     }
 
     #[test]
     fn json_round_trip() {
         let dir = temp_ext("json", "", r#"
-local api = require("@tomboy/api")
-local ui = require("@tomboy/ui")
-return { main = function()
-    local v = api.json.decode('{"hits":[{"n":1,"s":"a"}],"x":null}')
-    return ui.detail({ markdown = v.hits[1].s .. tostring(v.hits[1].n) .. tostring(v.x) })
-end }
+const api = require("@tomboy/api");
+const ui = require("@tomboy/ui");
+module.exports = { main() {
+    const v = api.json.decode('{"hits":[{"n":1,"s":"a"}],"x":null}');
+    return ui.detail({ markdown: v.hits[0].s + v.hits[0].n + String(v.x) + api.json.encode({ k: [1] }) });
+} };
 "#);
         let rt = start(&dir);
         let events = rt.run("main", "");
-        assert_eq!(events[0], Event::View(View::Detail(crate::ext::view::Detail { title: None, markdown: "a1nil".into(), actions: vec![] })));
+        assert_eq!(events[0], Event::View(View::Detail(crate::ext::view::Detail { title: None, markdown: "a1null{\"k\":[1]}".into(), actions: vec![] })));
     }
 
     /// The real Hacker News extension against a saved API response: loading list first, then

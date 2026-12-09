@@ -284,7 +284,7 @@ To undo a setting, delete its line (or the whole file) to go back to the default
 
 ## Extensions
 
-Extensions add commands to tomboy: sandboxed Luau scripts, one folder each. Installed ones
+Extensions add commands to tomboy: sandboxed JavaScript/TypeScript scripts, one folder each. Installed ones
 live in `~/.local/share/tomboy/extensions/<id>/` (with `installed.json` beside them); the
 store inside tomboy (type `extensions`) installs them from tomboy's repo. Don't edit installed
 folders: an update replaces them.
@@ -318,61 +318,62 @@ permissions it asks for (hosts it connects to): tell the user what they are befo
 "Make me an extension that …": write it in a folder (`~/Work/tomboy-extensions/<id>/`, or
 where the user says), not in the installed folder.
 
-1. `tomboy ext new <id> <parent dir>` scaffolds `tomboy.toml`, `init.luau`, `README.md`.
+1. `tomboy ext new <id> <parent dir>` scaffolds `tomboy.toml`, `init.js`, `README.md`.
 2. Edit `tomboy.toml`: `name`, `description`, `author`, `[[commands]]` (`id`, `title`,
    `subtitle`, `mode = "view"` or `"action"`, `keywords`), `[permissions] net` (exact
    https hosts the script calls, nothing more), `[[preferences]]` (`id`, `type` = `text` |
    `checkbox` | `dropdown`, `title`, `default`, `options`). Unknown keys are errors.
-3. Write `init.luau`: it returns a table with one function per command id, each
-   `function(ctx)` returning a view (or `nil` in action mode).
+3. Write `init.js` (or `init.ts`): `module.exports` has one function per command id, each
+   `(ctx) => view` (or nothing in action mode); it may be `async`.
 4. Run `tomboy ext check <dir>` and fix every error it prints.
 5. Tell the user to run `tomboy ext dev <dir>` to try it (it opens a window; Ctrl/⌘+R
    reloads after edits). Don't run `ext dev` yourself.
 
 The API (full reference: `docs/extensions.md` in tomboy's repo):
 
-```luau
-local api = require("@tomboy/api")
-local ui = require("@tomboy/ui")
+```js
+const api = require("@tomboy/api");
+const ui = require("@tomboy/ui");
 
-return {
-    ["my-command"] = function(ctx)                 -- ctx.command, ctx.query, ctx.preferences
-        task.defer(function()                      -- load after the first view is up
-            local ok, res = pcall(api.http.get, "https://api.example.com/items")
-            if not ok or res.status ~= 200 then
-                ui.update(ui.list({ items = {}, emptyText = "Couldn't load" }))
-                return
-            end
-            local items = {}
-            for _, it in api.json.decode(res.body).items do
-                table.insert(items, {
-                    id = it.id, title = it.name, subtitle = it.url,
-                    accessories = { api.time.ago(it.created) },
-                    detail = `## {it.name}`,        -- Markdown pane beside the list
-                    actions = { ui.open(it.url, "Open"), ui.copy(it.url, "Copy URL") },
-                })
-            end
-            ui.update(ui.list({ items = items, searchPlaceholder = "Filter…" }))
-        end)
-        return ui.list({ loading = true, items = {} })
-    end,
-}
+module.exports = {
+    "my-command"(ctx) {                            // ctx.command, ctx.query, ctx.preferences
+        task.defer(async () => {                   // load after the first view is up
+            try {
+                const res = await api.http.get("https://api.example.com/items");
+                if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+                const items = JSON.parse(res.body).items.map((it) => ({
+                    id: it.id, title: it.name, subtitle: it.url,
+                    accessories: [api.time.ago(it.created)],
+                    detail: `## ${it.name}`,       // Markdown pane beside the list
+                    actions: [ui.open(it.url, "Open"), ui.copy(it.url, "Copy URL")],
+                }));
+                ui.update(ui.list({ items, searchPlaceholder: "Filter…" }));
+            } catch (e) {
+                ui.update(ui.list({ items: [], emptyText: "Couldn't load" }));
+            }
+        });
+        return ui.list({ loading: true, items: [] });
+    },
+};
 ```
 
-- Views: `ui.list{ items, title?, loading?, emptyText?, searchPlaceholder?, filtering?,
+- Views: `ui.list({ items, title?, loading?, emptyText?, searchPlaceholder?, filtering?,
   onSearch? }` (items: `id, title, subtitle?, icon?, accessories?, keywords?, detail?,
-  actions`) and `ui.detail{ markdown, title?, actions? }`.
+  actions`) and `ui.detail({ markdown, title?, actions? })`.
 - Actions: `ui.open(url, title?)`, `ui.copy(text, title?)`, `ui.push(buildFn, title?)`,
   `ui.run(title, fn)` (title first). The first action is Enter; Ctrl/⌘+K lists them all.
 - Effects: `ui.update(view)`, `ui.toast(text)`, `ui.close()`.
-- `api.http.get(url, { headers? }) -> { status, body }`: https only, host must be in
-  `[permissions] net`, no redirects, 10 s timeout, 5 MB. It waits: call it in a command,
-  action or `task`, never at a module's top level. Errors raise; wrap in `pcall`.
-- `api.json.decode/encode`, `api.storage.get/set/remove(key)` (JSON values, 1 MB),
+- `api.http.get(url, { headers? }) -> Promise<{ status, body }>`: https only, host must be
+  in `[permissions] net`, no redirects, 10 s timeout, 5 MB. `await` it in an `async`
+  command, action or `task`, never at a module's top level. Failures reject; use `try`/`catch`.
+  There is no `fetch`.
+- `JSON.parse/stringify`, `api.storage.get/set/remove(key)` (JSON values, 1 MB),
   `api.cache.get(key, maxAgeSecs?)/set(key, string)`, `api.preferences`,
-  `api.time.now()`, `api.time.ago(epochSecs)`, `api.log(...)`, `task.spawn/defer/delay/wait`.
-- No `io`, files or processes; `require("@self/x")` loads `x.luau` from the same folder.
-  Each call may run 250 ms of Luau; heap 64 MB.
+  `api.time.now()`, `api.time.ago(epochSecs)`, `api.log(...)`, `task.spawn/defer/delay/wait`
+  (seconds), `setTimeout` (ms).
+- No `fetch`, `eval`, files or processes; `require("./x")` (or `import`) loads `x.js`/`x.ts`
+  from the same folder. Each entry may run 250 ms between `await`s (longer restarts the
+  extension); heap 64 MB. `api = 2` in `tomboy.toml`.
 
 To share it, the user forks tomboy, puts the folder in `extensions/`, runs `tomboy ext check`
 and `tomboy ext index`, and opens a pull request (see `CONTRIBUTING.md`).

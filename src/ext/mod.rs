@@ -1,10 +1,10 @@
-//! Extensions: sandboxed Luau scripts that add commands to tomboy, installed from the
+//! Extensions: sandboxed JS/TS (PsychoScript) scripts that add commands to tomboy, installed from the
 //! `extensions/` folder of tomboy's repo (see `docs/extensions.md`).
 //!
 //! - `manifest`: `tomboy.toml`, permissions, preferences
 //! - `index`: `extensions/index.json`, generated from the folder and read by the store
 //! - `install`: download, verify, install, update, uninstall; `installed.json`
-//! - `runtime`: one Luau VM per running extension, with `@tomboy/api` and `@tomboy/ui`
+//! - `runtime`: one PsychoScript VM per running extension, with `@tomboy/api` and `@tomboy/ui`
 //! - `view`: the lists and details extensions return, as plain data tomboy draws
 //! - `cli`: `tomboy ext …`
 
